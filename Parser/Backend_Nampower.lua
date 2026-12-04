@@ -363,6 +363,52 @@ local function NameFromGuidOrPet(guid)
     return nil
 end
 
+local function IsTrackedOwnerName(owner)
+    if not owner or owner == "" then return false end
+    if OM.players and OM.players[owner] then return true end
+    if owner == UnitName("player") then return true end
+    return false
+end
+
+local function ResolveGuidOwner(guid)
+    if not guid or guid == "" then return nil end
+    local cached = OwnerNameForGuid(guid)
+    if cached and cached ~= "" then return cached end
+
+    local guidStr = tostring(guid)
+    -- SuperWoW: UnitName("<guid>owner")
+    if type(UnitName) == "function" then
+        local ok, oname = pcall(UnitName, guidStr .. "owner")
+        if ok and oname and oname ~= "" and oname ~= "Unknown" then
+            return oname
+        end
+    end
+    -- Nampower: GetUnitGUID("<guid>owner")
+    if type(GetUnitGUID) == "function" then
+        local ok, oguid = pcall(GetUnitGUID, guidStr .. "owner")
+        if ok and oguid and oguid ~= "" then
+            local oname = NameFromGuidOrPet(oguid)
+            if oname and oname ~= "" and oname ~= "Unknown" then
+                return oname
+            end
+        end
+    end
+    -- Nampower: GetUnitData(guid) -> summonedBy / createdBy / charmedBy
+    if type(GetUnitData) == "function" then
+        local ok, data = pcall(GetUnitData, guid)
+        if ok and type(data) == "table" then
+            local oguid = data.summonedBy or data.createdBy or data.charmedBy
+            if oguid and oguid ~= "" and oguid ~= "0x0000000000000000" then
+                local oname = NameFromGuidOrPet(oguid)
+                if oname and oname ~= "" and oname ~= "Unknown" then
+                    return oname
+                end
+            end
+        end
+    end
+    return nil
+end
+
 -- Resolve event attacker to a name suitable for AddDamage (pet name if pet,
 -- so isPet + ResolveSource still run). Refresh GUID roster every event is cheap enough.
 local function ResolveAttacker(guid, isSelf)
@@ -376,45 +422,37 @@ local function ResolveAttacker(guid, isSelf)
         return UnitName("player")
     end
     local name = NameFromGuidOrPet(guid)
-    local ownerSW = nil
-    if guid and type(UnitName) == "function" then
-        local ok, oname = pcall(UnitName, tostring(guid) .. "owner")
-        if ok and oname and oname ~= "" then
-            ownerSW = oname
-        end
-    end
-    if name and OM.IsTotemName and OM:IsTotemName(name) then
-        local owner = ownerSW or OwnerNameForGuid(guid) or (OM.GetPetOwner and OM:GetPetOwner(name))
-        if owner then
+    local owner = ResolveGuidOwner(guid)
+
+    if owner and IsTrackedOwnerName(owner) then
+        if name and OM.IsTotemName and OM:IsTotemName(name) then
             if OM.SetPetOwner then OM:SetPetOwner(name, owner) end
             RegisterGuid(guid, name, owner)
             return name
         end
-    elseif (not name) and ownerSW then
-        local label = "Totem"
-        if type(UnitName) == "function" then
+        local petLabel = guidToUnitName[guid] or guidToUnitName[NormGuid(guid)] or name
+        if (not petLabel or petLabel == owner) and type(UnitName) == "function" and guid then
             local okn, n2 = pcall(UnitName, guid)
-            if okn and n2 and n2 ~= "" then label = n2 end
+            if okn and n2 and n2 ~= "" and n2 ~= "Unknown" then
+                petLabel = n2
+            end
         end
-        if OM.SetPetOwner then OM:SetPetOwner(label, ownerSW) end
-        RegisterGuid(guid, label, ownerSW)
-        return label
+        if not petLabel or petLabel == "" or petLabel == owner then
+            petLabel = "Pet"
+            if UnitExists and UnitExists("pet") and owner == UnitName("player") then
+                petLabel = UnitName("pet") or "Pet"
+            end
+        end
+        RegisterGuid(guid, petLabel, owner)
+        -- Return "PetName (Owner)" so AddDamage marks isPet=true and NormalizeName
+        -- resolves to the exact owner even for temporary item/spell guardians.
+        if not string.find(petLabel, " %(.+%)$") then
+            return petLabel .. " (" .. owner .. ")"
+        end
+        return petLabel
     end
+
     if name then return name end
-    -- Tracked pet GUID but name unknown → use owner name with pet tag via heuristic
-    local owner = OwnerNameForGuid(guid) or ownerSW
-    if owner then
-        -- Synthetic pet label so AddDamage marks isPet and merges to owner
-        local label = "Pet"
-        if UnitExists("pet") and OwnerNameForGuid(guid) == UnitName("player") then
-            label = UnitName("pet") or "Pet"
-        end
-        if label and label ~= "Pet" then
-            OM.heuristicPets = OM.heuristicPets or {}
-            OM.heuristicPets[label] = owner
-        end
-        return label
-    end
     if isSelf then return UnitName("player") end
     return nil
 end
@@ -423,6 +461,8 @@ local function IsTrackedName(name)
     if not name then return false end
     if OM.players and OM.players[name] then return true end
     if name == UnitName("player") then return true end
+    local _, _, _, owner = string.find(name, "^(.+) %((.+)%)$")
+    if owner and IsTrackedOwnerName(owner) then return true end
     if OM.ResolvePetOwner and OM:ResolvePetOwner(name) then return true end
     if OM.GetPetOwner and OM:GetPetOwner(name) then return true end
     if OM.heuristicPets and OM.heuristicPets[name] then return true end
