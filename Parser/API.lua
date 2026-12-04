@@ -1183,10 +1183,8 @@ local function NoteSpellOutcome(p, spell, amount, hitType, isHeal, target, parti
     end
 end
 
-function Parser:AddDamage(source, amount, spell, target, hitType, partialFlag, isPeriodic)
-    EnsureInCombat()
+local function DetectPetSource(rawSource)
     local isPet = false
-    local rawSource = source
     if rawSource and string.find(rawSource, " %(.+%)$") then
         isPet = true
     end
@@ -1199,6 +1197,27 @@ function Parser:AddDamage(source, amount, spell, target, hitType, partialFlag, i
             isPet = true
         end
     end
+    return isPet, isTotem, rawName
+end
+
+local function PrefixPetSpell(spell, isPet, isTotem, isHeal)
+    if isPet and not isTotem then
+        if (not isHeal) and OM.GetSetting and OM:GetSetting("mergePetDamage") then
+            return "Pet: Damage"
+        end
+        if not spell or spell == "" then
+            spell = "Auto Attack"
+        end
+        if string.sub(spell, 1, 5) ~= "Pet: " then
+            return "Pet: " .. spell
+        end
+    end
+    return spell
+end
+
+function Parser:AddDamage(source, amount, spell, target, hitType, partialFlag, isPeriodic)
+    EnsureInCombat()
+    local isPet, isTotem, rawName = DetectPetSource(source)
     if isTotem and (not spell or spell == "" or spell == "Attack" or spell == "Auto Attack") then
         spell = rawName
     end
@@ -1219,18 +1238,7 @@ function Parser:AddDamage(source, amount, spell, target, hitType, partialFlag, i
         return
     end
 
-    if isPet and not isTotem then
-        if OM.GetSetting and OM:GetSetting("mergePetDamage") then
-            spell = "Pet: Damage"
-        else
-            if not spell or spell == "" then
-                spell = "Auto Attack"
-            end
-            if string.sub(spell, 1, 5) ~= "Pet: " then
-                spell = "Pet: " .. spell
-            end
-        end
-    end
+    spell = PrefixPetSpell(spell, isPet, isTotem, false)
 
     target = NormalizeName(target)
 
@@ -1285,11 +1293,22 @@ function Parser:AddMiss(source, spell, target, avoidType)
     -- avoidType: "miss" (default), "dodge", "parry", "block"
     -- Outbound avoids (swing/spell avoided by the target).
     if not ModeEnabled("damage") then return end
+    local isPet, isTotem, rawName = DetectPetSource(source)
+    if isTotem and (not spell or spell == "" or spell == "Attack" or spell == "Auto Attack") then
+        spell = rawName
+    end
     local me = ST.playerName or UnitName("player")
     if source == "You" or source == "you" or source == nil or source == "" then
         source = me
     end
     source = ResolveSource(source) or source or me
+    if source and OM.GetPetOwner then
+        local owner = OM:GetPetOwner(source)
+        if owner then
+            isPet = true
+            source = owner
+        end
+    end
     if not source or source == "" then
         source = me
     end
@@ -1305,7 +1324,7 @@ function Parser:AddMiss(source, spell, target, avoidType)
         sourceOK = true
     end
     if not sourceOK then return end
-    spell = spell or "Auto Attack"
+    spell = PrefixPetSpell(spell or "Auto Attack", isPet, isTotem, false)
     target = NormalizeName(target)
     avoidType = avoidType or "miss"
     local function apply(seg)
@@ -1322,10 +1341,14 @@ end
 
 function Parser:AddBlock(source, spell, target)
     EnsureInCombat()
+    local isPet, isTotem, rawName = DetectPetSource(source)
+    if isTotem and (not spell or spell == "" or spell == "Attack" or spell == "Auto Attack") then
+        spell = rawName
+    end
     source = ResolveSource(source)
     if not source then return end
     if not OM.players[source] and not IsTracked(source) then return end
-    spell = spell or "Auto Attack"
+    spell = PrefixPetSpell(spell or "Auto Attack", isPet, isTotem, false)
     target = NormalizeName(target)
     local function apply(seg)
         if not seg then return end
@@ -1340,10 +1363,14 @@ end
 
 function Parser:AddResist(source, spell, target)
     EnsureInCombat()
+    local isPet, isTotem, rawName = DetectPetSource(source)
+    if isTotem and (not spell or spell == "" or spell == "Attack" or spell == "Auto Attack") then
+        spell = rawName
+    end
     source = ResolveSource(source)
     if not source then return end
     if not OM.players[source] and not IsTracked(source) then return end
-    spell = spell or "Unknown"
+    spell = PrefixPetSpell(spell or "Unknown", isPet, isTotem, false)
     target = NormalizeName(target)
     local function apply(seg)
         if not seg then return end
@@ -1359,15 +1386,23 @@ end
 function Parser:AddHealing(source, amount, spell, isAbsorb, target, hitType)
     EnsureInCombat()
     if not ModeEnabled("healing") then return end
-    local rawName = source and NormalizeName(source) or source
-    if rawName and OM.IsTotemName and OM:IsTotemName(rawName) then
+    local isPet, isTotem, rawName = DetectPetSource(source)
+    if isTotem then
         if not spell or spell == "" then
             spell = rawName
         end
     end
     source = ResolveSource(source)
+    if source and OM.GetPetOwner then
+        local owner = OM:GetPetOwner(source)
+        if owner then
+            isPet = true
+            source = owner
+        end
+    end
     if not source or not amount or amount <= 0 then return end
     if not IsTracked(source) and not OM.players[source] then return end
+    spell = PrefixPetSpell(spell, isPet, isTotem, true)
 
     local effective, over = amount, 0
 

@@ -233,6 +233,9 @@ local trackedGuids = {}       -- [guid] = true
 local lastGuidRefresh = 0
 local petGuidToOwner = {}     -- [petGuid] = ownerName
 local guidToUnitName = {}     -- [guid] = unit name (pet or player)
+local guardianOwnerCache = {} -- persistent across 10s RefreshTrackedGuids wipes
+local guardianCacheCount = 0
+local MAX_GUARDIAN_CACHE = 300
 
 local function NormGuid(g)
     if not g then return nil end
@@ -240,6 +243,20 @@ local function NormGuid(g)
     local _, _, rest = string.find(g, "^0x(.+)$")
     if rest then return rest end
     return g
+end
+
+local function CacheGuardianOwner(guid, ownerName)
+    if not guid or not ownerName or ownerName == "" then return end
+    local key = NormGuid(guid)
+    if not guardianOwnerCache[guid] then
+        if guardianCacheCount >= MAX_GUARDIAN_CACHE then
+            guardianOwnerCache = {}
+            guardianCacheCount = 0
+        end
+        guardianCacheCount = guardianCacheCount + 1
+    end
+    guardianOwnerCache[guid] = ownerName
+    if key then guardianOwnerCache[key] = ownerName end
 end
 
 local function GetUnitGuid(unit)
@@ -276,6 +293,7 @@ local function RegisterGuid(guid, name, ownerName)
     if ownerName and ownerName ~= "" then
         petGuidToOwner[key] = ownerName
         petGuidToOwner[guid] = ownerName
+        CacheGuardianOwner(guid, ownerName)
         if name and name ~= "" then
             local generic = name == "Pet" or name == "Bear" or name == "Wolf" or name == "Cat"
                 or name == "Imp" or name == "Voidwalker" or name == "Succubus" or name == "Felhunter"
@@ -334,13 +352,16 @@ local function IsTrackedGuid(guid)
     if not guid then return false end
     if trackedGuids[guid] then return true end
     local n = NormGuid(guid)
-    return n and trackedGuids[n] and true or false
+    if n and trackedGuids[n] then return true end
+    if guardianOwnerCache[guid] or (n and guardianOwnerCache[n]) then return true end
+    return false
 end
 
 local function OwnerNameForGuid(guid)
     if not guid then return nil end
-    local o = petGuidToOwner[guid] or petGuidToOwner[NormGuid(guid)]
-    return o
+    local n = NormGuid(guid)
+    return petGuidToOwner[guid] or (n and petGuidToOwner[n])
+        or guardianOwnerCache[guid] or (n and guardianOwnerCache[n])
 end
 
 local function NameFromGuidOrPet(guid)
@@ -370,39 +391,79 @@ local function IsTrackedOwnerName(owner)
     return false
 end
 
+local function IsNonZeroGuid(g)
+    return type(g) == "string" and g ~= "" and g ~= "0x0000000000000000"
+end
+
+local function ResolveOwnerNameByGuid(oguid)
+    if not IsNonZeroGuid(oguid) then return nil end
+    local oname = NameFromGuidOrPet(oguid)
+    if oname and oname ~= "" and oname ~= "Unknown" and oname ~= UNKNOWNOBJECT then
+        return oname
+    end
+    if type(UnitNameFromGUID) == "function" then
+        local ok, n = pcall(UnitNameFromGUID, oguid)
+        if ok and n and n ~= "" and n ~= "Unknown" and n ~= UNKNOWNOBJECT then
+            return n
+        end
+    end
+    return nil
+end
+
+local OWNER_UNIT_FIELDS = { "summonedBy", "createdBy", "charmedBy" }
+
 local function ResolveGuidOwner(guid)
     if not guid or guid == "" then return nil end
     local cached = OwnerNameForGuid(guid)
     if cached and cached ~= "" then return cached end
 
+    -- Shared CombatHub v1.1.1+ owner cache (O(1) when available)
+    if CombatHub and type(CombatHub.GetOwnerGUID) == "function" then
+        local oguid = CombatHub:GetOwnerGUID(guid)
+        if oguid and oguid ~= "" then
+            local oname = (CombatHub.ResolveUnitName and CombatHub:ResolveUnitName(oguid)) or NameFromGuidOrPet(oguid)
+            if oname and oname ~= "" and oname ~= "Unknown" then
+                return oname
+            end
+        end
+    end
+
     local guidStr = tostring(guid)
     -- SuperWoW: UnitName("<guid>owner")
     if type(UnitName) == "function" then
         local ok, oname = pcall(UnitName, guidStr .. "owner")
-        if ok and oname and oname ~= "" and oname ~= "Unknown" then
+        if ok and oname and oname ~= "" and oname ~= "Unknown" and oname ~= UNKNOWNOBJECT then
             return oname
         end
     end
     -- Nampower: GetUnitGUID("<guid>owner")
     if type(GetUnitGUID) == "function" then
         local ok, oguid = pcall(GetUnitGUID, guidStr .. "owner")
-        if ok and oguid and oguid ~= "" then
-            local oname = NameFromGuidOrPet(oguid)
-            if oname and oname ~= "" and oname ~= "Unknown" then
-                return oname
-            end
+        if ok then
+            local oname = ResolveOwnerNameByGuid(oguid)
+            if oname then return oname end
         end
     end
-    -- Nampower: GetUnitData(guid) -> summonedBy / createdBy / charmedBy
-    if type(GetUnitData) == "function" then
+    -- Nampower: GetUnitField(guid, field) -> check summonedBy, createdBy, charmedBy individually
+    -- (Avoids GetUnitData full-table copy and never short-circuits on "0x0000000000000000")
+    if type(GetUnitField) == "function" then
+        local i
+        for i = 1, 3 do
+            local ok, oguid = pcall(GetUnitField, guid, OWNER_UNIT_FIELDS[i])
+            if ok and IsNonZeroGuid(oguid) then
+                local oname = ResolveOwnerNameByGuid(oguid)
+                if oname then return oname end
+            end
+        end
+    elseif type(GetUnitData) == "function" then
         local ok, data = pcall(GetUnitData, guid)
         if ok and type(data) == "table" then
-            local oguid = data.summonedBy or data.createdBy or data.charmedBy
-            if oguid and oguid ~= "" and oguid ~= "0x0000000000000000" then
-                local oname = NameFromGuidOrPet(oguid)
-                if oname and oname ~= "" and oname ~= "Unknown" then
-                    return oname
-                end
+            local oguid = (IsNonZeroGuid(data.summonedBy) and data.summonedBy)
+                or (IsNonZeroGuid(data.createdBy) and data.createdBy)
+                or (IsNonZeroGuid(data.charmedBy) and data.charmedBy)
+            if oguid then
+                local oname = ResolveOwnerNameByGuid(oguid)
+                if oname then return oname end
             end
         end
     end
@@ -713,7 +774,7 @@ local function OnAuraCast()
 
     local src = nil
     if casterGuid then
-        src = NameFromGuid(casterGuid)
+        src = ResolveAttacker(casterGuid, false)
         if src then CachePair(casterGuid, src) end
     end
 
