@@ -59,7 +59,12 @@ local function SpellName(spellId)
     if not spellId then return nil end
     if type(GetSpellRecField) == "function" then
         local ok, name = pcall(GetSpellRecField, spellId, "name")
-        if ok and name and name ~= "" then return name end
+        if ok and name and name ~= "" then
+            if OM.NoteSpellIcon then
+                OM:NoteSpellIcon(name, spellId)
+            end
+            return name
+        end
     end
     return "Spell " .. tostring(spellId)
 end

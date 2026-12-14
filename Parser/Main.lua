@@ -91,6 +91,26 @@ function Parser:SelectBackends()
         chat.Enable(chat.frame, { useRaw = useRaw })
     end
 
+    -- ClassicAPI: structured SPELL_INTERRUPT tracking via COMBAT_LOG_EVENT_UNFILTERED
+    if CLASSIC_API_VERSION ~= nil and type(CombatLogGetCurrentEventInfo) == "function" then
+        if not Parser._cleuFrame then
+            local cf = CreateFrame("Frame")
+            cf:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+            cf:SetScript("OnEvent", function()
+                local _, subevent, _, _, sourceName, _, _, _, _, _, _, spellId, spellName, _, _, extraSpellName = CombatLogGetCurrentEventInfo()
+                if subevent == "SPELL_INTERRUPT" and sourceName and sourceName ~= "" then
+                    if OM.NoteSpellIcon and spellName and spellId then
+                        OM:NoteSpellIcon(spellName, spellId)
+                    end
+                    if Parser.AddInterrupt then
+                        Parser:AddInterrupt(sourceName, extraSpellName or spellName)
+                    end
+                end
+            end)
+            Parser._cleuFrame = cf
+        end
+    end
+
     -- Status line (quiet when both present)
     if usedNampower and swPresent then
         DEFAULT_CHAT_FRAME:AddMessage("|cff00ff00GreedMeter:|r Nampower + SuperWoW active.")

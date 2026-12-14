@@ -272,20 +272,31 @@ local function RefreshGuidCacheFromUnits()
     for i = 1, 40 do scan("raid" .. i) end
 end
 
+local function ResolvePlayerClass(name)
+    if OM.players and OM.players[name] and OM.players[name].class then
+        return OM.players[name].class
+    end
+    if type(C_PlayerCache) == "table" and type(C_PlayerCache.GetPlayerInfoByName) == "function" then
+        local _, c = C_PlayerCache.GetPlayerInfoByName(name)
+        if c and c ~= "" then
+            return c
+        end
+    end
+    return nil
+end
+
 local function EnsurePlayer(segment, name)
     if not name or name == "" then return nil end
     local p = segment.players[name]
     if p then
-        -- Refresh class from roster when known
-        if OM.players and OM.players[name] and OM.players[name].class then
-            p.class = OM.players[name].class
+        -- Refresh class from roster or ClassicAPI C_PlayerCache when known
+        local cls = ResolvePlayerClass(name)
+        if cls then
+            p.class = cls
         end
         return p
     end
-    local class = nil
-    if OM.players and OM.players[name] then
-        class = OM.players[name].class
-    end
+    local class = ResolvePlayerClass(name)
     p = {
         damage = 0,
         healing = 0,
@@ -623,6 +634,25 @@ local function UnitLooksLikeBoss(unit)
     if classification == "worldboss" then return true end
     -- Skull (??) — typical when the boss is well above the group
     if level == -1 then return true end
+    -- ClassicAPI: check registered instance boss creature IDs
+    if type(C_CreatureInfo) == "table" and type(C_CreatureInfo.GetCreatureID) == "function"
+        and type(C_InstanceEncounter) == "table" and type(C_InstanceEncounter.GetBossCreatureIDs) == "function" then
+        local uguid = (type(UnitGUID) == "function" and UnitGUID(unit)) or nil
+        if uguid then
+            local cid = C_CreatureInfo.GetCreatureID(uguid)
+            if cid then
+                local bossIds = C_InstanceEncounter.GetBossCreatureIDs()
+                if type(bossIds) == "table" then
+                    local bi
+                    for bi = 1, table.getn(bossIds) do
+                        if bossIds[bi] == cid then
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
 
     -- Leveling dungeon bosses: elite/rareelite with a real level, inside an instance
     if classification == "elite" or classification == "rareelite" then
@@ -1518,11 +1548,19 @@ function Parser:AddDispel(source, what, target)
     apply(OM.data.overall)
 end
 
+local recentInterrupts = {}
+
 function Parser:AddInterrupt(source, what)
     if not ModeEnabled("interrupts") then return end
     source = ResolveSource(source)
     if not source then return end
     if not IsTracked(source) and not OM.players[source] then return end
+    local now = GetTime()
+    local last = recentInterrupts[source]
+    if last and (now - last) < 0.25 then
+        return
+    end
+    recentInterrupts[source] = now
     local p = EnsurePlayer(OM.data.current, source)
     if p then
         p.interrupts.count = p.interrupts.count + 1
@@ -2003,6 +2041,60 @@ function Parser:NameFromGuid(guid)
     local norm = NormGuid(guid)
     if norm then return guidToName[norm] end
     return nil
+end
+
+-- Spell icon cache for inline |T...|t display in Detail window (ClassicAPI)
+local spellIconCache = {
+    ["Auto Attack"] = "Interface\\Icons\\INV_Sword_04",
+}
+local spellIconCount = 1
+local MAX_SPELL_ICON_CACHE = 800
+
+local function NormalizeSpellIconPath(icon)
+    if not icon or icon == "" then return nil end
+    if not string.find(icon, "\\", 1, true) and not string.find(icon, "/", 1, true) then
+        return "Interface\\Icons\\" .. icon
+    end
+    return icon
+end
+
+function OM:NoteSpellIcon(spellName, spellId)
+    if not spellName or spellName == "" then return end
+    if spellIconCache[spellName] then return end
+    spellId = tonumber(spellId)
+    if not spellId or spellId <= 0 then return end
+
+    local icon = nil
+    if type(GetSpellInfo) == "function" then
+        local _, _, ic = GetSpellInfo(spellId)
+        icon = ic
+    end
+    if (not icon or icon == "") and type(SpellInfo) == "function" then
+        local _, _, ic = SpellInfo(spellId)
+        icon = ic
+    end
+    if (not icon or icon == "") and type(GetSpellRecField) == "function" and type(GetSpellIconTexture) == "function" then
+        local ok1, iconId = pcall(GetSpellRecField, spellId, "spellIconID")
+        if ok1 and iconId and iconId > 0 then
+            local ok2, ic = pcall(GetSpellIconTexture, iconId)
+            if ok2 then icon = ic end
+        end
+    end
+
+    icon = NormalizeSpellIconPath(icon)
+    if icon then
+        if spellIconCount >= MAX_SPELL_ICON_CACHE then
+            spellIconCache = { ["Auto Attack"] = "Interface\\Icons\\INV_Sword_04" }
+            spellIconCount = 1
+        end
+        spellIconCache[spellName] = icon
+        spellIconCount = spellIconCount + 1
+    end
+end
+
+function OM:GetSpellIcon(spellName)
+    if not spellName or spellName == "" then return nil end
+    return spellIconCache[spellName]
 end
 
 OM:RegisterModule("Parser", Parser)

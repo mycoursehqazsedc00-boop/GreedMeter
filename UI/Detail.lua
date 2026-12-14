@@ -99,7 +99,19 @@ local function GetCols(isHeal, class, isTaken)
 end
 
 local function CellText(row, key)
-    if key == "name" then return row.name or "" end
+    if key == "name" then
+        local text = row.name or ""
+        if CLASSIC_API_VERSION ~= nil and OM.GetSpellIcon and text ~= "" then
+            local icon = OM:GetSpellIcon(text)
+            if not icon and string.sub(text, 1, 5) == "Pet: " then
+                icon = OM:GetSpellIcon(string.sub(text, 6))
+            end
+            if icon then
+                return "|T" .. icon .. ":14:14:0:0|t " .. text
+            end
+        end
+        return text
+    end
     if key == "hits" or key == "crits" or key == "misses" or key == "dodges"
         or key == "parries" or key == "blocks" or key == "glances" or key == "crushes"
         or key == "resists" or key == "partials" then

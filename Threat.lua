@@ -2461,6 +2461,14 @@ local function NotifyTankAggroLoss(mobName, thiefName)
         lastTankPackSoundTime = now
         tankWarnSoundArmed = false
         PlayThreatWarnSound()
+        if type(UnitXP) == "function" then
+            if Threat._hasUnitXP == nil then
+                Threat._hasUnitXP = pcall(UnitXP, "nop", "nop") and true or false
+            end
+            if Threat._hasUnitXP then
+                pcall(UnitXP, "notify", "taskbarIcon")
+            end
+        end
     end
 end
 
@@ -2700,11 +2708,13 @@ local function UpdateSingleNameplateGlow(plate, unit)
     end
 end
 
+local plateScanBuf = {}
+
 local function SeedActiveNameplates()
     if not HAS_CNAMEPLATE then return end
     local maxPlates = 40
     if type(C_NamePlate.GetNamePlates) == "function" then
-        local plates = C_NamePlate.GetNamePlates()
+        local plates = C_NamePlate.GetNamePlates(plateScanBuf)
         if type(plates) == "table" then
             local n = table.getn(plates)
             if n > maxPlates then maxPlates = n end
